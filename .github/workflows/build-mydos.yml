@@ -1,0 +1,58 @@
+name: Build MyDOS v0.3.0b from ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'MyDOS-v0.3.0b-GitHub.zip'
+      - '.github/workflows/build-mydos.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract MyDOS source archive
+        run: |
+          test -s MyDOS-v0.3.0b-GitHub.zip
+          mkdir -p source
+          unzip -q MyDOS-v0.3.0b-GitHub.zip -d source
+          test -d source/MyDOS-v0.3.0b
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc-multilib libc6-dev-i386 nasm \
+            grub-pc-bin grub-common xorriso mtools dosfstools \
+            python3 python3-pil
+
+      - name: Build MyDOS ISO
+        working-directory: source/MyDOS-v0.3.0b
+        run: make clean && make iso -j2
+
+      - name: Verify build outputs
+        working-directory: source/MyDOS-v0.3.0b
+        run: |
+          test -s MyDOS.iso
+          test -s SYSTEM/kernel/myos.bin
+          test -s SYSTEM/kernel/f32.disk
+          file MyDOS.iso SYSTEM/kernel/myos.bin SYSTEM/kernel/f32.disk
+          sha256sum MyDOS.iso SYSTEM/kernel/myos.bin SYSTEM/kernel/f32.disk
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyDOS-v0.3.0b-build
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            source/MyDOS-v0.3.0b/MyDOS.iso
+            source/MyDOS-v0.3.0b/SYSTEM/kernel/myos.bin
+            source/MyDOS-v0.3.0b/SYSTEM/kernel/f32.disk
