@@ -1,10 +1,10 @@
-name: Build MyDOS v0.3.0b from ZIP
+name: Build MyDOS v0.3.0b from uploaded ZIP
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'MyDOS-v0.3.0b-GitHub.zip'
+      - '**.zip'
       - '.github/workflows/build-mydos.yml'
 
 permissions:
@@ -12,18 +12,49 @@ permissions:
 
 jobs:
   build:
+    name: Extract and build MyDOS
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract MyDOS source archive
+      - name: Find and extract uploaded source ZIP
+        id: extract
+        shell: bash
         run: |
-          test -s MyDOS-v0.3.0b-GitHub.zip
-          mkdir -p source
-          unzip -q MyDOS-v0.3.0b-GitHub.zip -d source
-          test -d source/MyDOS-v0.3.0b
+          set -Eeuo pipefail
+          archive="$(find . -maxdepth 1 -type f -iname '*.zip' -print -quit)"
+          if [[ -z "$archive" ]]; then
+            echo 'ERROR: No ZIP archive found in the repository root.' >&2
+            echo 'Upload the MyDOS source ZIP to the root of the repository.' >&2
+            exit 1
+          fi
+          echo "Using archive: $archive"
+          mkdir -p "$RUNNER_TEMP/mydos-source"
+          python3 - "$archive" "$RUNNER_TEMP/mydos-source" <<'PYEXTRACT'
+          import pathlib, sys, zipfile
+          archive = pathlib.Path(sys.argv[1])
+          dest = pathlib.Path(sys.argv[2]).resolve()
+          with zipfile.ZipFile(archive) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f'Corrupt ZIP member: {bad}')
+              for item in z.infolist():
+                  target = (dest / item.filename).resolve()
+                  if target != dest and dest not in target.parents:
+                      raise SystemExit(f'Unsafe ZIP path: {item.filename}')
+              z.extractall(dest)
+          print(f'Extracted {len(zipfile.ZipFile(archive).infolist())} archive entries')
+          PYEXTRACT
+          project="$(find "$RUNNER_TEMP/mydos-source" -type f -name Makefile -print | while IFS= read -r f; do d="$(dirname "$f")"; if [[ -d "$d/SYSTEM/kernel" && -d "$d/BOOT/grub" ]]; then printf '%s\n' "$d"; break; fi; done)"
+          if [[ -z "$project" ]]; then
+            echo 'ERROR: ZIP extracted, but no MyDOS project root was found.' >&2
+            find "$RUNNER_TEMP/mydos-source" -maxdepth 3 -type f | head -80
+            exit 1
+          fi
+          echo "PROJECT_DIR=$project" >> "$GITHUB_ENV"
+          echo "Found project at: $project"
 
       - name: Install build dependencies
         run: |
@@ -33,13 +64,25 @@ jobs:
             grub-pc-bin grub-common xorriso mtools dosfstools \
             python3 python3-pil
 
+      - name: Show toolchain versions
+        run: |
+          gcc --version | head -n 1
+          nasm -v
+          grub-mkrescue --version | head -n 1
+
       - name: Build MyDOS ISO
-        working-directory: source/MyDOS-v0.3.0b
-        run: make clean && make iso -j2
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$PROJECT_DIR"
+          make clean
+          make iso -j2
 
       - name: Verify build outputs
-        working-directory: source/MyDOS-v0.3.0b
+        shell: bash
         run: |
+          set -Eeuo pipefail
+          cd "$PROJECT_DIR"
           test -s MyDOS.iso
           test -s SYSTEM/kernel/myos.bin
           test -s SYSTEM/kernel/f32.disk
@@ -53,6 +96,6 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           path: |
-            source/MyDOS-v0.3.0b/MyDOS.iso
-            source/MyDOS-v0.3.0b/SYSTEM/kernel/myos.bin
-            source/MyDOS-v0.3.0b/SYSTEM/kernel/f32.disk
+            ${{ env.PROJECT_DIR }}/MyDOS.iso
+            ${{ env.PROJECT_DIR }}/SYSTEM/kernel/myos.bin
+            ${{ env.PROJECT_DIR }}/SYSTEM/kernel/f32.disk
